@@ -40,8 +40,8 @@ jobs:
                   applicationId = "com.evrydy.lunch"
                   minSdk = 26
                   targetSdk = 30
-                  versionCode = 6
-                  versionName = "6.0"
+                  versionCode = 7
+                  versionName = "7.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -866,7 +866,7 @@ jobs:
           var r=document.querySelector('input[name=payment_option][value=cash_on_delivery]');
           if(r){if(!r.checked){r.checked=true;}r.click();out.cod=r.checked;}
           var a=document.querySelector('#agree_checkbox');
-          if(a){if(!a.checked){a.checked=true;a.dispatchEvent(new Event('change',{bubbles:true}));a.click();}out.terms=a.checked;}
+          if(a){if(!a.checked){a.click();}if(!a.checked){a.checked=true;}a.dispatchEvent(new Event('change',{bubbles:true}));out.terms=a.checked;}
           out.complete=deep(/complete order/i,true).length>0;
           return out;
           """
