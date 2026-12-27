@@ -40,8 +40,8 @@ jobs:
                   applicationId = "com.evrydy.lunch"
                   minSdk = 26
                   targetSdk = 30
-                  versionCode = 3
-                  versionName = "3.0"
+                  versionCode = 4
+                  versionName = "4.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -100,11 +100,9 @@ jobs:
           import android.content.Intent
           import android.database.sqlite.SQLiteDatabase
           import android.database.sqlite.SQLiteOpenHelper
-          import android.os.Build
           import org.json.JSONObject
           import java.time.DayOfWeek
           import java.time.LocalDate
-          import java.time.LocalTime
           import java.time.ZoneId
           import java.time.ZonedDateTime
           import java.time.format.DateTimeFormatter
@@ -183,6 +181,12 @@ jobs:
               }
               fun weekday(d: LocalDate): String = d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
               fun dmy(d: LocalDate): String = d.format(DateTimeFormatter.ofPattern("dd-MM-yyyy"))
+              fun offsetLabel(c: Context): String {
+                  val o = Prefs.offset(c)
+                  if (o == 0) return "Today"
+                  if (o == 2) return "Day after tomorrow"
+                  return "Tomorrow"
+              }
               fun nextAlarmMillis(c: Context): Long {
                   val now = ZonedDateTime.now(ZONE)
                   var t = now.withHour(Prefs.hour(c)).withMinute(Prefs.minute(c)).withSecond(0).withNano(0)
@@ -190,7 +194,6 @@ jobs:
                   return t.toInstant().toEpochMilli()
               }
               fun fmtTime(c: Context): String = String.format("%02d:%02d", Prefs.hour(c), Prefs.minute(c))
-              fun offsetLabel(c: Context): String = when (Prefs.offset(c)) { 0 -> "Today"; 2 -> "Day after tomorrow"; else -> "Tomorrow" }
           }
 
           class Db(c: Context) : SQLiteOpenHelper(c, "evrydy.db", null, 1) {
@@ -272,25 +275,23 @@ jobs:
 
           class ReminderReceiver : BroadcastReceiver() {
               override fun onReceive(c: Context, i: Intent) {
-                  when (i.action) {
-                      "REMIND" -> {
-                          Scheduler.schedule(c)
-                          if (!Prefs.enabled(c)) return
-                          val today = Days.today()
-                          if (!Days.isWorking(c, today)) return
-                          val target = Days.targetFor(c, today)
-                          val ts = target.toString()
-                          if (Prefs.lastNotified(c) == ts) return
-                          if (Db(c).get(ts)?.status == "SUCCESS") return
-                          Prefs.setLastNotified(c, ts)
-                          Notify.reminder(c, target)
-                      }
-                      "YES" -> {
-                          Notify.cancelReminder(c)
-                          val d = i.getStringExtra("date") ?: return
-                          c.startForegroundService(Intent(c, AutomationService::class.java).putExtra("date", d))
-                      }
-                      "NO" -> Notify.cancelReminder(c)
+                  if (i.action == "REMIND") {
+                      Scheduler.schedule(c)
+                      if (!Prefs.enabled(c)) return
+                      val today = Days.today()
+                      if (!Days.isWorking(c, today)) return
+                      val target = Days.targetFor(c, today)
+                      val ts = target.toString()
+                      if (Prefs.lastNotified(c) == ts) return
+                      if (Db(c).get(ts)?.status == "SUCCESS") return
+                      Prefs.setLastNotified(c, ts)
+                      Notify.reminder(c, target)
+                  } else if (i.action == "YES") {
+                      Notify.cancelReminder(c)
+                      val d = i.getStringExtra("date") ?: return
+                      c.startForegroundService(Intent(c, AutomationService::class.java).putExtra("date", d))
+                  } else if (i.action == "NO") {
+                      Notify.cancelReminder(c)
                   }
               }
           }
@@ -316,11 +317,9 @@ jobs:
           import android.os.Bundle
           import android.os.Handler
           import android.os.Looper
-          import android.os.PowerManager
           import android.provider.Settings
           import android.text.InputType
           import android.view.Gravity
-          import android.view.View
           import android.view.ViewGroup
           import android.webkit.CookieManager
           import android.webkit.WebView
@@ -332,7 +331,6 @@ jobs:
           import android.widget.TextView
           import android.widget.Toast
           import org.json.JSONObject
-          import java.time.LocalDate
 
           class MainActivity : Activity() {
               private val C_BG = 0xFFFFF6EE.toInt(); private val C_SUR = 0xFFFFFFFF.toInt()
@@ -394,13 +392,15 @@ jobs:
                   scroll.addView(root); setContentView(scroll)
 
                   val header = LinearLayout(this); header.orientation = LinearLayout.VERTICAL
-                  header.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(C_PRI, C_PRI2)).apply { cornerRadius = dp(20).toFloat() }
+                  val hg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(C_PRI, C_PRI2))
+                  hg.cornerRadius = dp(20).toFloat()
+                  header.background = hg
                   header.setPadding(dp(18), dp(16), dp(18), dp(16)); header.layoutParams = lp()
                   header.addView(tv("Evrydy Lunch Assistant", 21f, 0xFFFFFFFF.toInt(), true))
-                  header.addView(tv("Sat–Thu auto lunch • Friday bondho • holidays skip", 12f, 0xFFFFE8D6.toInt()))
+                  header.addView(tv("Sat-Thu auto lunch, Friday bondho, holidays skip", 12f, 0xFFFFE8D6.toInt()))
                   tvMode = tv("DRY-RUN", 12f, C_INK, true); tvMode.background = round(0xFFFFFFFF.toInt(), 20)
                   tvMode.setPadding(dp(10), dp(4), dp(10), dp(4))
-                  val mlp = lp(ViewGroup.LayoutParams.WRAP_CONTENT, mt = 8); tvMode.layoutParams = mlp
+                  tvMode.layoutParams = lp(ViewGroup.LayoutParams.WRAP_CONTENT, mt = 8)
                   header.addView(tvMode); root.addView(header)
 
                   val row1 = LinearLayout(this); row1.orientation = LinearLayout.HORIZONTAL; row1.layoutParams = lp(mt = 12)
@@ -413,12 +413,15 @@ jobs:
                   val segRow = LinearLayout(this); segRow.orientation = LinearLayout.HORIZONTAL
                   segRow.layoutParams = lp(mt = 10); segRow.weightSum = 3f
                   seg.clear()
-                  listOf("Today", "Tomorrow", "Day after").forEachIndexed { idx, label ->
-                      val b = tv(label, 13f, C_INK, true); b.gravity = Gravity.CENTER
+                  val labels = listOf("Today", "Tomorrow", "Day after")
+                  for (idx in labels.indices) {
+                      val b = tv(labels[idx], 13f, C_INK, true); b.gravity = Gravity.CENTER
                       b.setPadding(dp(6), dp(10), dp(6), dp(10)); b.isClickable = true
                       val p = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                      p.marginStart = if (idx == 0) 0 else dp(6); b.layoutParams = p
-                      b.setOnClickListener { Prefs.setOffset(this, idx); Scheduler.schedule(this); refresh() }
+                      if (idx > 0) p.marginStart = dp(6)
+                      b.layoutParams = p
+                      val which = idx
+                      b.setOnClickListener { Prefs.setOffset(this, which); Scheduler.schedule(this); refresh() }
                       seg.add(b); segRow.addView(b)
                   }
                   off.addView(segRow)
@@ -453,9 +456,8 @@ jobs:
                   val pair = LinearLayout(this); pair.orientation = LinearLayout.HORIZONTAL; pair.layoutParams = lp(mt = 8); pair.weightSum = 2f
                   val h1 = ghostBtn("Order History") { showHistory() }
                   val h2 = ghostBtn("Settings") { showSettings() }
-                  (h1.layoutParams as LinearLayout.LayoutParams).width = 0; (h1.layoutParams as LinearLayout.LayoutParams).weight = 1f
-                  (h2.layoutParams as LinearLayout.LayoutParams).width = 0; (h2.layoutParams as LinearLayout.LayoutParams).weight = 1f
-                  (h2.layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+                  val p1 = h1.layoutParams as LinearLayout.LayoutParams; p1.width = 0; p1.weight = 1f
+                  val p2 = h2.layoutParams as LinearLayout.LayoutParams; p2.width = 0; p2.weight = 1f; p2.marginStart = dp(8)
                   pair.addView(h1); pair.addView(h2); root.addView(pair)
                   root.addView(ghostBtn("Battery / Autostart Guide") { batteryGuide() })
                   root.addView(ghostBtn("Refresh login status") { probeLogin(true) })
@@ -473,7 +475,7 @@ jobs:
                   if (parent.childCount > 0) p.marginStart = dp(10)
                   l.layoutParams = p
                   l.addView(tv(label, 10f, C_MUT, true))
-                  val v = tv("—", 14f, C_INK, true); v.layoutParams = lp(mt = 4); l.addView(v)
+                  val v = tv("--", 14f, C_INK, true); v.layoutParams = lp(mt = 4); l.addView(v)
                   parent.addView(l); return v
               }
 
@@ -485,20 +487,21 @@ jobs:
 
               private fun refresh() {
                   val next = Days.targetFor(this, Days.today())
-                  tvNext.text = "${Days.dmy(next)}\n${Days.weekday(next)}"
+                  tvNext.text = Days.dmy(next) + "\n" + Days.weekday(next)
                   tvTime.text = Days.fmtTime(this)
-                  tvMode.text = if (Prefs.dryRun(this)) "DRY-RUN • safe" else "LIVE • real order"
+                  tvMode.text = if (Prefs.dryRun(this)) "DRY-RUN (safe)" else "LIVE (real order)"
                   tvMode.setTextColor(if (Prefs.dryRun(this)) C_AMB else C_GRN)
-                  tvOffsetPreview.text = "Protidin ${Days.fmtTime(this)} e ${Days.offsetLabel(this)} er jonno order hobe (Fri/holiday skip)."
-                  seg.forEachIndexed { idx, b ->
+                  tvOffsetPreview.text = "Protidin " + Days.fmtTime(this) + " e " + Days.offsetLabel(this) + " er jonno order hobe (Fri/holiday skip)."
+                  for (idx in seg.indices) {
+                      val b = seg[idx]
                       if (idx == Prefs.offset(this)) { b.background = round(C_PRI, 12); b.setTextColor(0xFFFFFFFF.toInt()) }
                       else { b.background = round(C_SUR, 12, 1, C_STROKE); b.setTextColor(C_INK) }
                   }
                   swAuto.isChecked = Prefs.enabled(this)
                   val last = Db(this).all().firstOrNull()
-                  tvLast.text = if (last == null) "—" else "${last.date}\n${last.status}"
-                  tvLast.setTextColor(if (last?.status == "SUCCESS") C_GRN else if (last?.status == "FAILED") C_RED else C_INK)
-                  tvLogin.text = if (Prefs.loginOk(this)) "OK ✓" else "Login lagbe"
+                  tvLast.text = if (last == null) "--" else last.date + "\n" + last.status
+                  tvLast.setTextColor(if (last != null && last.status == "SUCCESS") C_GRN else if (last != null && last.status == "FAILED") C_RED else C_INK)
+                  tvLogin.text = if (Prefs.loginOk(this)) "OK" else "Login lagbe"
                   tvLogin.setTextColor(if (Prefs.loginOk(this)) C_GRN else C_RED)
               }
 
@@ -506,7 +509,7 @@ jobs:
 
               private fun probeLogin(force: Boolean) {
                   if (!force && Prefs.loginTs(this) != 0L) return
-                  tvLogin.text = "checking…"
+                  tvLogin.text = "checking"
                   val wv = WebView(this)
                   wv.settings.javaScriptEnabled = true; wv.settings.domStorageEnabled = true
                   wv.settings.blockNetworkImage = true
@@ -519,7 +522,7 @@ jobs:
                                   val o = JSONObject(s)
                                   val ok = o.optBoolean("lo") || !o.optBoolean("li")
                                   Prefs.setLogin(this@MainActivity, ok)
-                              } catch (e: Exception) {}
+                              } catch (e: Exception) { }
                               h.post { refresh(); wv.destroy() }
                           }
                       }
@@ -529,9 +532,9 @@ jobs:
 
               private fun showHistory() {
                   val rows = Db(this).all()
-                  val msg = if (rows.isEmpty()) "Ekhono kono record nei." else rows.joinToString("\n\n") {
-                      "${it.date}  •  ${it.status}\n${it.meal}\nRef: ${if (it.ref.isEmpty()) "—" else it.ref}\n${it.note}"
-                  }
+                  val sb = StringBuilder()
+                  for (r in rows) sb.append(r.date).append("  ").append(r.status).append("\n").append(r.meal).append("\nRef: ").append(if (r.ref.isEmpty()) "-" else r.ref).append("\n").append(r.note).append("\n\n")
+                  val msg = if (rows.isEmpty()) "Ekhono kono record nei." else sb.toString()
                   AlertDialog.Builder(this).setTitle("Order History (local)").setMessage(msg)
                       .setPositiveButton("Thik ache", null).show()
               }
@@ -540,11 +543,11 @@ jobs:
                   val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setPadding(dp(20), dp(8), dp(20), dp(8))
                   val sv = ScrollView(this); sv.addView(box)
                   val dry = Switch(this); dry.text = "Dry-run (order korbe na, shudhu test)"; dry.isChecked = Prefs.dryRun(this); box.addView(dry)
-                  box.addView(tv("Meal preference (ekadhik item thakle, e.g. Beef)", 12f, C_MUT).apply { setPadding(0, dp(12), 0, 0) })
+                  val ml = tv("Meal preference (ekadhik item thakle, e.g. Beef)", 12f, C_MUT); ml.setPadding(0, dp(12), 0, 0); box.addView(ml)
                   val meal = EditText(this); meal.setText(Prefs.mealPref(this)); box.addView(meal)
-                  box.addView(tv("Holiday list (proti line e YYYY-MM-DD)", 12f, C_MUT).apply { setPadding(0, dp(12), 0, 0) })
+                  val hl = tv("Holiday list (proti line e YYYY-MM-DD)", 12f, C_MUT); hl.setPadding(0, dp(12), 0, 0); box.addView(hl)
                   val hol = EditText(this); hol.setText(Prefs.holidays(this).toSortedSet().joinToString("\n")); hol.minLines = 3; box.addView(hol)
-                  box.addView(tv("Advanced config JSON (website match)", 12f, C_MUT).apply { setPadding(0, dp(12), 0, 0) })
+                  val cl = tv("Advanced config JSON (website match)", 12f, C_MUT); cl.setPadding(0, dp(12), 0, 0); box.addView(cl)
                   val cfg = EditText(this); cfg.setText(Prefs.config(this).toString(2)); cfg.minLines = 4
                   cfg.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; box.addView(cfg)
                   AlertDialog.Builder(this).setTitle("Settings").setView(sv)
@@ -555,18 +558,21 @@ jobs:
                               Prefs.setDryRun(this, dry.isChecked)
                               Prefs.setMealPref(this, meal.text.toString().trim())
                               val set = HashSet<String>()
-                              hol.text.toString().lines().forEach { val s = it.trim(); if (Regex("\\d{4}-\\d{2}-\\d{2}").matches(s)) set.add(s) }
+                              for (line in hol.text.toString().lines()) {
+                                  val s = line.trim()
+                                  if (Regex("\\d{4}-\\d{2}-\\d{2}").matches(s)) set.add(s)
+                              }
                               Prefs.setHolidays(this, set)
                               Scheduler.schedule(this); refresh()
-                              Toast.makeText(this, "Saved ✓", Toast.LENGTH_SHORT).show()
-                          } catch (e: Exception) { Toast.makeText(this, "Config JSON vul: ${e.message}", Toast.LENGTH_LONG).show() }
+                              Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+                          } catch (e: Exception) { Toast.makeText(this, "Config JSON vul: " + e.message, Toast.LENGTH_LONG).show() }
                       }
                       .setNegativeButton("Cancel", null).show()
               }
 
               private fun batteryGuide() {
                   AlertDialog.Builder(this).setTitle("Realme battery settings (must)")
-                      .setMessage("1) App info → Battery → Allow background activity / Unrestricted\n2) Phone Settings → Battery → App battery management → Evrydy Lunch → Allow auto-start\n3) Recent apps → app card niche tanun → Lock icon\n4) Niche 'Battery allow' chapun → Allow")
+                      .setMessage("1) App info > Battery > Allow background activity / Unrestricted\n2) Phone Settings > Battery > App battery management > Evrydy Lunch > Allow auto-start\n3) Recent apps > app card niche tanun > Lock icon\n4) Niche 'Battery allow' chapun > Allow")
                       .setPositiveButton("Battery allow") { _, _ ->
                           try {
                               val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
@@ -607,15 +613,9 @@ jobs:
                   val root = LinearLayout(this); root.orientation = LinearLayout.VERTICAL
                   val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL
                   bar.setBackgroundColor(0xFFF4511E.toInt()); bar.setPadding(10, 10, 10, 10)
-                  fun btn(t: String, w: Int, f: () -> Unit): Button {
-                      val b = Button(this); b.text = t; b.textSize = 12f; b.setTextColor(Color.WHITE)
-                      b.setBackgroundColor(0x22FFFFFF)
-                      val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w.toFloat())
-                      p.marginEnd = 6; b.layoutParams = p; b.setOnClickListener { f() }; bar.addView(b); return b
-                  }
-                  btn("Info Copy", 1f) { copyInfo() }
-                  btn("HTML Save", 1f) { saveHtml() }
-                  btn("Done", 1f) { CookieManager.getInstance().flush(); Prefs.setLogin(this, true); finish() }
+                  addBtn(bar, "Info Copy", 1f) { copyInfo() }
+                  addBtn(bar, "HTML Save", 1f) { saveHtml() }
+                  addBtn(bar, "Done", 1f) { CookieManager.getInstance().flush(); Prefs.setLogin(this, true); finish() }
                   web = WebView(this)
                   web.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
                   root.addView(bar); root.addView(web); setContentView(root)
@@ -628,7 +628,13 @@ jobs:
                       override fun onPageFinished(v: WebView?, url: String?) { CookieManager.getInstance().flush() }
                   }
                   web.loadUrl(Prefs.config(this).optString("home"))
-                  Toast.makeText(this, "Login korun, 'Remember Me' tick din, tarpor Done", Toast.LENGTH_LONG).show()
+                  Toast.makeText(this, "Login korun, Remember Me tick din, tarpor Done", Toast.LENGTH_LONG).show()
+              }
+              private fun addBtn(bar: LinearLayout, t: String, w: Float, f: () -> Unit) {
+                  val b = Button(this); b.text = t; b.textSize = 12f; b.setTextColor(Color.WHITE)
+                  b.setBackgroundColor(0x22FFFFFF)
+                  val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w)
+                  p.marginEnd = 6; b.layoutParams = p; b.setOnClickListener { f() }; bar.addView(b)
               }
               private fun eval(js: String, cb: (String) -> Unit) {
                   web.evaluateJavascript(js) { v -> try { cb(JSONTokener(v).nextValue() as String) } catch (e: Exception) { cb("") } }
@@ -639,7 +645,7 @@ jobs:
                       if (s.isEmpty()) { Toast.makeText(this, "Page load hoyni", Toast.LENGTH_SHORT).show(); return@eval }
                       val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                       cm.setPrimaryClip(ClipData.newPlainText("evrydy", s))
-                      Toast.makeText(this, "Copy hoyeche — chat e paste korun", Toast.LENGTH_LONG).show()
+                      Toast.makeText(this, "Copy hoyeche - chat e paste korun", Toast.LENGTH_LONG).show()
                   }
               }
               private fun saveHtml() {
@@ -653,7 +659,7 @@ jobs:
                           val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
                           if (uri != null) contentResolver.openOutputStream(uri)?.use { it.write(s.toByteArray()) }
                           Toast.makeText(this, "Downloads e HTML save", Toast.LENGTH_LONG).show()
-                      } catch (e: Exception) { Toast.makeText(this, "Save fail: ${e.message}", Toast.LENGTH_LONG).show() }
+                      } catch (e: Exception) { Toast.makeText(this, "Save fail: " + e.message, Toast.LENGTH_LONG).show() }
                   }
               }
               override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
@@ -666,7 +672,6 @@ jobs:
           import android.app.Service
           import android.content.ContentValues
           import android.content.Intent
-          import android.os.Build
           import android.os.Environment
           import android.os.Handler
           import android.os.IBinder
@@ -690,15 +695,15 @@ jobs:
               private var netError = false
               private val log = StringBuilder()
               private val cfg get() = Prefs.config(this)
-              private fun s(k: String) = JSONObjectQuote(cfg.optString(k))
-              private fun JSONObjectQuote(x: String) = org.json.JSONObject.quote(x)
+              private fun q(x: String) = org.json.JSONObject.quote(x)
+              private fun s(k: String) = q(cfg.optString(k))
 
               override fun onBind(i: Intent?): IBinder? = null
 
               override fun onCreate() {
                   super.onCreate()
                   Notify.channels(this)
-                  startForeground(Notify.ID_FG, Notify.fg(this, "Lunch order process cholche…"))
+                  startForeground(Notify.ID_FG, Notify.fg(this, "Lunch order process cholche..."))
                   web = WebView(this)
                   web.settings.javaScriptEnabled = true
                   web.settings.domStorageEnabled = true
@@ -710,11 +715,11 @@ jobs:
                   web.webViewClient = object : WebViewClient() {
                       override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?) = false
                       override fun onReceivedError(v: WebView?, r: WebResourceRequest?, e: WebResourceError?) {
-                          if (r?.isForMainFrame == true) netError = true
+                          if (r != null && r.isForMainFrame) netError = true
                       }
                       override fun onPageFinished(v: WebView?, url: String?) { log.append("page: ").append(url).append('\n') }
                   }
-                  h.postDelayed({ if (!finished) fail("Timeout — process atke geche", false) }, 200000)
+                  h.postDelayed({ if (!finished) fail("Timeout - process atke geche", false) }, 200000)
               }
 
               override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
@@ -724,13 +729,15 @@ jobs:
                       val db = Db(this)
                       val ex = db.get(target)
                       h.post {
-                          when {
-                              ex?.status == "SUCCESS" -> { Notify.status(this, "Agei order ache ✓", "$target er lunch agei order kora ache (Ref: ${ex.ref}). Duplicate kora hobe na."); done() }
-                              ex != null && (ex.status == "SUBMITTED" || ex.status == "UNKNOWN" || ex.status == "PENDING") -> {
-                                  log.append("ager attempt: ").append(ex.status).append(" — age history check\n")
-                                  verifyHistoryFirst()
-                              }
-                              else -> { db.put(target, "", "", "PENDING", "attempt started"); startFlow() }
+                          if (ex != null && ex.status == "SUCCESS") {
+                              Notify.status(this, "Agei order ache", target + " er lunch agei order kora ache (Ref: " + ex.ref + "). Duplicate hobe na.")
+                              done()
+                          } else if (ex != null && (ex.status == "SUBMITTED" || ex.status == "UNKNOWN" || ex.status == "PENDING")) {
+                              log.append("ager attempt: ").append(ex.status).append(" - age history check\n")
+                              verifyHistoryFirst()
+                          } else {
+                              db.put(target, "", "", "PENDING", "attempt started")
+                              startFlow()
                           }
                       }
                   }.start()
@@ -741,7 +748,7 @@ jobs:
                   val full = "(function(){try{var r=(function(){" + JS_LIB + expr + "})();return (r===null||r===undefined)?'':JSON.stringify(r);}catch(e){return JSON.stringify({err:String(e)});}})()"
                   web.evaluateJavascript(full) { v ->
                       var out: String? = null
-                      try { val t = JSONTokener(v).nextValue(); if (t is String && t.isNotEmpty()) out = t } catch (e: Exception) {}
+                      try { val t = JSONTokener(v).nextValue(); if (t is String && t.isNotEmpty()) out = t } catch (e: Exception) { }
                       cb(out)
                   }
               }
@@ -761,7 +768,7 @@ jobs:
               }
               private fun reTarget(): String {
                   val d = LocalDate.parse(target)
-                  return "(?:${Days.dmy(d)}|${target}|${d.dayOfMonth}\\s*[-/ ]\\s*${d.monthValue})"
+                  return "(?:" + Days.dmy(d) + "|" + target + "|" + d.dayOfMonth + "\\s*[-/ ]\\s*" + d.monthValue + ")"
               }
 
               private fun startFlow() {
@@ -771,8 +778,10 @@ jobs:
                   waitFor("ready", 20000, "if(document.body&&document.body.textContent.length>100)return {ok:true};return null;", {
                       js("var t=document.body.textContent;return {logout:new RegExp(" + s("logoutRe") + ",'i').test(t),login:/login|sign in/i.test(t),pwd:/password/i.test(t)};") { r ->
                           val loggedOut = r != null && r.contains("\"logout\":false") && (r.contains("\"pwd\":true") || r.contains("\"login\":true"))
-                          if (loggedOut) { Notify.status(this, "Login lagbe 🔑", "Session expire. App khule login korun."); Db(this).put(target, meal, "", "FAILED", "login expired"); done() }
-                          else openCafeteria()
+                          if (loggedOut) {
+                              Notify.status(this, "Login lagbe", "Session expire. App khule login korun.")
+                              Db(this).put(target, meal, "", "FAILED", "login expired"); done()
+                          } else openCafeteria()
                       }
                   }, { fail("Site load hoyni (network?)", false) })
               }
@@ -792,13 +801,13 @@ jobs:
               }
 
               private fun waitCafeteria() {
-                  val wd = JSONObjectQuote(Days.weekday(LocalDate.parse(target)))
+                  val wd = q(Days.weekday(LocalDate.parse(target)))
                   val expr = """
           if(!document.body)return null;
           var t=document.body.textContent;
           if(/password/i.test(t)&&/login|sign in/i.test(t))return {ok:true,err:'login'};
           var cards=deep(new RegExp('\\b'+$wd+'\\b','i'),true);
-          cards=cards.filter(function(e){var x=txt(e);return x.length>16||/rice|polao|khichuri|curry|dal|bhuna|chicken|fish|beef|egg|৳/i.test(x);});
+          cards=cards.filter(function(e){var x=txt(e);return x.length>16||/rice|polao|khichuri|curry|dal|bhuna|chicken|fish|beef|egg/i.test(x);});
           if(cards.length)return {ok:true,n:cards.length,s:cards.slice(0,4).map(function(e){return txt(e).substring(0,60);})};
           var c=deep(new RegExp(${s("cafeteriaRe")},'i'),true);
           if(c.length){clickEl(c[0]);return null;}
@@ -807,17 +816,19 @@ jobs:
           return null;
           """
                   waitFor("cafeteria", 22000, expr, { r ->
-                      if (r.contains("\"err\":\"login\"")) { Notify.status(this, "Login lagbe 🔑", "Session expire."); Db(this).put(target, meal, "", "FAILED", "login expired"); done() }
-                      else pickItem()
-                  }, { fail("Cafeteria page ba '${Days.weekday(LocalDate.parse(target))}' item paoya jayni", false) })
+                      if (r.contains("\"err\":\"login\"")) {
+                          Notify.status(this, "Login lagbe", "Session expire.")
+                          Db(this).put(target, meal, "", "FAILED", "login expired"); done()
+                      } else pickItem()
+                  }, { fail("Cafeteria page ba " + Days.weekday(LocalDate.parse(target)) + " item paoya jayni", false) })
               }
 
               private fun pickItem() {
-                  val wd = JSONObjectQuote(Days.weekday(LocalDate.parse(target)))
-                  val pref = JSONObjectQuote(Prefs.mealPref(this))
+                  val wd = q(Days.weekday(LocalDate.parse(target)))
+                  val pref = q(Prefs.mealPref(this))
                   val expr = """
           var cards=deep(new RegExp('\\b'+$wd+'\\b','i'),true);
-          cards=cards.filter(function(e){var x=txt(e);return x.length>16||/rice|polao|khichuri|curry|dal|bhuna|chicken|fish|beef|egg|৳/i.test(x);});
+          cards=cards.filter(function(e){var x=txt(e);return x.length>16||/rice|polao|khichuri|curry|dal|bhuna|chicken|fish|beef|egg/i.test(x);});
           if(!cards.length)return null;
           var pick=cards;
           if($pref){var f=cards.filter(function(e){return new RegExp($pref,'i').test(txt(e));});if(f.length)pick=f;}
@@ -828,10 +839,10 @@ jobs:
           """
                   waitFor("pick", 12000, expr, { r ->
                       if (r.contains("\"err\":\"multi\"")) {
-                          Notify.status(this, "Ekadhik item ⚠️", "${Days.weekday(LocalDate.parse(target))} te ekadhik item. Settings e Meal preference set korun (e.g. Beef).")
+                          Notify.status(this, "Ekadhik item", Days.weekday(LocalDate.parse(target)) + " te ekadhik item. Settings e Meal preference set korun (e.g. Beef).")
                           Db(this).put(target, "", "", "FAILED", "multiple items"); done(); return@waitFor
                       }
-                      try { meal = org.json.JSONObject(r).optString("name") } catch (e: Exception) {}
+                      try { meal = org.json.JSONObject(r).optString("name") } catch (e: Exception) { }
                       waitAdd()
                   }, { fail("Item select kora jayni", false) })
               }
@@ -854,11 +865,11 @@ jobs:
           if(!document.body)return null;
           var t=document.body.textContent;
           if(/your cart is empty|cart is empty|no items/i.test(t))return {ok:true,err:'empty'};
-          if(/subtotal|total|৳/i.test(t)&&deep(new RegExp(${s("continueRe")},'i'),true).length)return {ok:true};
+          if(/subtotal|total/i.test(t)&&deep(new RegExp(${s("continueRe")},'i'),true).length)return {ok:true};
           return null;
           """
                       waitFor("cart", 16000, expr, { r ->
-                          if (r.contains("\"err\":\"empty\"")) { fail("Cart khali — add hoyni", false); return@waitFor }
+                          if (r.contains("\"err\":\"empty\"")) { fail("Cart khali - add hoyni", false); return@waitFor }
                           clickContinue()
                       }, { fail("Cart page load hoyni", false) })
                   }, 900)
@@ -880,7 +891,7 @@ jobs:
               }
 
               private fun fillCheckout() {
-                  val dmy = JSONObjectQuote(Days.dmy(LocalDate.parse(target)))
+                  val dmy = q(Days.dmy(LocalDate.parse(target)))
                   val expr = """
           var out={};
           var ins=all('input').filter(function(i){var p=(i.placeholder||'')+' '+(i.name||'')+' '+(i.id||'');return /date|e\.g/i.test(p)&&i.type!=='hidden';});
@@ -897,20 +908,21 @@ jobs:
           """
                   js(expr) { r ->
                       log.append("checkout: ").append(r ?: "null").append('\n')
-                      val dateOk = r != null && r.contains("\"date\":\"" + Days.dmy(LocalDate.parse(target)) + "\"")
+                      val want = Days.dmy(LocalDate.parse(target))
+                      val dateOk = r != null && r.contains("\"date\":\"" + want + "\"")
                       val codOk = r != null && r.contains("\"cod\":true")
                       val termsOk = r != null && r.contains("\"terms\":true")
                       val completeOk = r != null && r.contains("\"complete\":true")
                       if (Prefs.dryRun(this)) {
-                          val rep = "DRY-RUN report ($target)\nmeal: $meal\nDate set: $dateOk\nCOD: $codOk\nTerms: $termsOk\nComplete button: $completeOk\n\nShob true hole Settings theke Dry-run OFF kore LIVE korun.\n\n$log"
+                          val rep = "DRY-RUN report (" + target + ")\nmeal: " + meal + "\nDate set: " + dateOk + "\nCOD: " + codOk + "\nTerms: " + termsOk + "\nComplete button: " + completeOk + "\n\nShob true hole Settings theke Dry-run OFF kore LIVE korun.\n\n" + log.toString()
                           saveReport(rep)
-                          Notify.status(this, "Dry-run sesh ✅", "Date:$dateOk COD:$codOk Terms:$termsOk Button:$completeOk — report Downloads e. Shob true hole LIVE korun.")
-                          Db(this).put(target, meal, "", "FAILED", "dry-run: date=$dateOk cod=$codOk terms=$termsOk btn=$completeOk")
+                          Notify.status(this, "Dry-run sesh", "Date:" + dateOk + " COD:" + codOk + " Terms:" + termsOk + " Button:" + completeOk + " - report Downloads e.")
+                          Db(this).put(target, meal, "", "FAILED", "dry-run: date=" + dateOk + " cod=" + codOk + " terms=" + termsOk + " btn=" + completeOk)
                           done(); return@js
                       }
                       if (!dateOk || !codOk || !termsOk || !completeOk) {
-                          saveReport("LIVE stopped — verification fail\n$r\n\n$log")
-                          fail("Checkout verify hoyni (date=$dateOk cod=$codOk terms=$termsOk btn=$completeOk). Order submit kora hoyni.", false)
+                          saveReport("LIVE stopped - verification fail\n" + r + "\n\n" + log.toString())
+                          fail("Checkout verify hoyni (date=" + dateOk + " cod=" + codOk + " terms=" + termsOk + " btn=" + completeOk + "). Order submit kora hoyni.", false)
                           return@js
                       }
                       submitted = true
@@ -931,10 +943,10 @@ jobs:
           """
                   waitFor("confirm", 45000, expr, { r ->
                       var ref = ""
-                      try { ref = org.json.JSONObject(r).optString("ref") } catch (e: Exception) {}
+                      try { ref = org.json.JSONObject(r).optString("ref") } catch (e: Exception) { }
                       Db(this).put(target, meal, ref, "SUCCESS", "confirmed")
-                      Notify.status(this, "Order successful ✅", "$target er lunch order hoyeche! Ref: ${if (ref.isEmpty()) "paoa jayni" else ref}")
-                      saveReport("SUCCESS $target ref=$ref\n\n$log"); done()
+                      Notify.status(this, "Order successful", target + " er lunch order hoyeche! Ref: " + if (ref.isEmpty()) "paoa jayni" else ref)
+                      saveReport("SUCCESS " + target + " ref=" + ref + "\n\n" + log.toString()); done()
                   }, { verifyHistoryFirst() })
               }
 
@@ -943,22 +955,22 @@ jobs:
                   waitFor("histReady", 18000, "if(document.body&&document.body.textContent.length>100)return {ok:true};return null;", {
                       js("var c=deep(new RegExp(" + s("historyRe") + ",'i'),true);if(c.length){clickEl(c[0]);return {ok:true};}var a=all('a[href]').filter(function(x){return /history/i.test(x.href)&&x.href.indexOf('http')===0;});if(a.length){location.href=a[0].href;return {ok:true};}return null;") { r ->
                           if (r == null) { unknown("History page paoya jayni"); return@js }
-                          val rt = JSONObjectQuote(reTarget())
+                          val rt = q(reTarget())
                           val expr = """
           if(!document.body)return null;
           var t=document.body.textContent;
           if(!/history|order/i.test(t))return null;
-                          var m=t.match(new RegExp(${s("refRe")},'i'));
+          var m=t.match(new RegExp(${s("refRe")},'i'));
           if(new RegExp($rt,'i').test(t))return {ok:true,found:true,ref:m?m[1]:''};
           return {ok:true,found:false};
           """
                           waitFor("history", 18000, expr, { hr ->
                               if (hr.contains("\"found\":true")) {
                                   var ref = ""
-                                  try { ref = org.json.JSONObject(hr).optString("ref") } catch (e: Exception) {}
+                                  try { ref = org.json.JSONObject(hr).optString("ref") } catch (e: Exception) { }
                                   Db(this).put(target, meal, ref, "SUCCESS", "verified via history")
-                                  Notify.status(this, "Order ache ✅", "$target er order Purchase History te paoya geche. Duplicate kora hoyni.")
-                                  saveReport("VERIFIED $target\n\n$log"); done()
+                                  Notify.status(this, "Order ache", target + " er order Purchase History te paoya geche. Duplicate hobe na.")
+                                  saveReport("VERIFIED " + target + "\n\n" + log.toString()); done()
                               } else {
                                   if (submitted) unknown("Submit er por confirm/history te paoya jayni")
                                   else { Db(this).put(target, meal, "", "FAILED", "not found in history"); startFlow() }
@@ -970,24 +982,24 @@ jobs:
 
               private fun unknown(reason: String) {
                   Db(this).put(target, meal, "", "UNKNOWN", reason)
-                  Notify.status(this, "Verify kora jayni ⚠️", "$reason. Nijer chokhe Purchase History dekhun. Poroborti bar app age history check korbe — duplicate hobe na.")
-                  saveReport("UNKNOWN $target: $reason\n\n$log"); done()
+                  Notify.status(this, "Verify kora jayni", reason + ". Nijer chokhe Purchase History dekhun. Poroborti bar app age history check korbe - duplicate hobe na.")
+                  saveReport("UNKNOWN " + target + ": " + reason + "\n\n" + log.toString()); done()
               }
               private fun fail(reason: String, sub: Boolean) {
                   if (finished) return
                   Db(this).put(target, meal, "", if (sub) "UNKNOWN" else "FAILED", reason + if (netError) " (network error)" else "")
-                  Notify.status(this, "Order hoyni ❌", reason)
-                  saveReport("FAILED $target: $reason\n\n$log"); done()
+                  Notify.status(this, "Order hoyni", reason)
+                  saveReport("FAILED " + target + ": " + reason + "\n\n" + log.toString()); done()
               }
               private fun saveReport(text: String) {
                   try {
                       val cv = ContentValues()
-                      cv.put(MediaStore.Downloads.DISPLAY_NAME, "evrydy_report_$target.txt")
+                      cv.put(MediaStore.Downloads.DISPLAY_NAME, "evrydy_report_" + target + ".txt")
                       cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain")
                       cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                       val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
                       if (uri != null) contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-                  } catch (e: Exception) {}
+                  } catch (e: Exception) { }
               }
               private fun done() {
                   if (finished) return
