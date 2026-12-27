@@ -40,8 +40,8 @@ jobs:
                   applicationId = "com.evrydy.lunch"
                   minSdk = 26
                   targetSdk = 30
-                  versionCode = 4
-                  versionName = "4.0"
+                  versionCode = 6
+                  versionName = "6.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -153,16 +153,9 @@ jobs:
               )
               const val CONFIG = """{
            "home":"https://evrydy.com/",
-           "cafeteriaRe":"cafeteria",
-           "accountRe":"account",
-           "logoutRe":"log\\s*out|sign\\s*out",
-           "addRe":"add to cart|add to bag",
-           "continueRe":"continue to payment|proceed to checkout|checkout",
-           "codRe":"cash on delivery|\\bcod\\b",
-           "agreeRe":"i agree|terms and conditions|terms & conditions",
-           "dateLabelRe":"delivery date",
-           "completeRe":"complete order|place order|confirm order",
-           "historyRe":"purchase history|order history",
+           "cafeteriaUrl":"",
+           "checkoutUrl":"",
+           "historyUrl":"",
            "confirmRe":"thank you|order placed|order confirmed|order received|successfully|order number|order id",
            "refRe":"order\\s*(?:id|no|number|reference|#)\\s*[:#]?\\s*([A-Za-z0-9-]{3,})"
           }"""
@@ -516,11 +509,11 @@ jobs:
                   CookieManager.getInstance().setAcceptCookie(true)
                   wv.webViewClient = object : WebViewClient() {
                       override fun onPageFinished(v: WebView?, url: String?) {
-                          v?.evaluateJavascript("(function(){var t=document.body?document.body.textContent:'';return JSON.stringify({lo:/log\\s*out|sign\\s*out/i.test(t),li:/login|sign in/i.test(t)});})()") { res ->
+                          v?.evaluateJavascript("(function(){var t=document.body?document.body.innerText:'';return JSON.stringify({lo:/logout/i.test(t),li:/register now/i.test(t)});})()") { res ->
                               try {
                                   val s = org.json.JSONTokener(res).nextValue() as String
                                   val o = JSONObject(s)
-                                  val ok = o.optBoolean("lo") || !o.optBoolean("li")
+                                  val ok = o.optBoolean("lo") && !o.optBoolean("li")
                                   Prefs.setLogin(this@MainActivity, ok)
                               } catch (e: Exception) { }
                               h.post { refresh(); wv.destroy() }
@@ -547,7 +540,7 @@ jobs:
                   val meal = EditText(this); meal.setText(Prefs.mealPref(this)); box.addView(meal)
                   val hl = tv("Holiday list (proti line e YYYY-MM-DD)", 12f, C_MUT); hl.setPadding(0, dp(12), 0, 0); box.addView(hl)
                   val hol = EditText(this); hol.setText(Prefs.holidays(this).toSortedSet().joinToString("\n")); hol.minLines = 3; box.addView(hol)
-                  val cl = tv("Advanced config JSON (website match)", 12f, C_MUT); cl.setPadding(0, dp(12), 0, 0); box.addView(cl)
+                  val cl = tv("Advanced config JSON (website URL)", 12f, C_MUT); cl.setPadding(0, dp(12), 0, 0); box.addView(cl)
                   val cfg = EditText(this); cfg.setText(Prefs.config(this).toString(2)); cfg.minLines = 4
                   cfg.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; box.addView(cfg)
                   AlertDialog.Builder(this).setTitle("Settings").setView(sv)
@@ -696,7 +689,10 @@ jobs:
               private val log = StringBuilder()
               private val cfg get() = Prefs.config(this)
               private fun q(x: String) = org.json.JSONObject.quote(x)
-              private fun s(k: String) = q(cfg.optString(k))
+              private fun url(key: String, fallback: String): String {
+                  val v = cfg.optString(key)
+                  return if (v.isEmpty()) cfg.optString("home") + fallback else v
+              }
 
               override fun onBind(i: Intent?): IBinder? = null
 
@@ -719,7 +715,7 @@ jobs:
                       }
                       override fun onPageFinished(v: WebView?, url: String?) { log.append("page: ").append(url).append('\n') }
                   }
-                  h.postDelayed({ if (!finished) fail("Timeout - process atke geche", false) }, 200000)
+                  h.postDelayed({ if (!finished) fail("Timeout - process atke geche", false) }, 240000)
               }
 
               override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
@@ -775,9 +771,9 @@ jobs:
                   log.append("target: ").append(target).append(" dryRun=").append(Prefs.dryRun(this)).append('\n')
                   netError = false
                   web.loadUrl(cfg.optString("home"))
-                  waitFor("ready", 20000, "if(document.body&&document.body.textContent.length>100)return {ok:true};return null;", {
-                      js("var t=document.body.textContent;return {logout:new RegExp(" + s("logoutRe") + ",'i').test(t),login:/login|sign in/i.test(t),pwd:/password/i.test(t)};") { r ->
-                          val loggedOut = r != null && r.contains("\"logout\":false") && (r.contains("\"pwd\":true") || r.contains("\"login\":true"))
+                  waitFor("ready", 20000, "if(document.body&&document.body.innerText.length>100)return {ok:true};return null;", {
+                      js("var t=document.body.innerText;var lo=/logout/i.test(t);var pw=document.querySelector('#password');var li=!!pw&&vis(pw);return {lo:lo,li:li};") { r ->
+                          val loggedOut = r != null && r.contains("\"lo\":false") && r.contains("\"li\":true")
                           if (loggedOut) {
                               Notify.status(this, "Login lagbe", "Session expire. App khule login korun.")
                               Db(this).put(target, meal, "", "FAILED", "login expired"); done()
@@ -787,40 +783,23 @@ jobs:
               }
 
               private fun openCafeteria() {
-                  val expr = """
-          if(!document.body)return null;
-          var a=all('a[href]').filter(function(x){return /staff|cafeteria/i.test(x.href)&&x.href.indexOf('http')===0;});
-          if(a.length){location.href=a[0].href;return {ok:true,via:'href'};}
-          var c=deep(new RegExp(${s("cafeteriaRe")},'i'),true);
-          if(c.length){clickEl(c[0]);return {ok:true,via:'click'};}
-          var acc=deep(/^account$/i,true);
-          if(acc.length){clickEl(acc[0]);return {ok:true,via:'account'};}
-          return null;
-          """
-                  waitFor("openCafeteria", 20000, expr, { waitCafeteria() }, { fail("Cafeteria link paoya jayni", false) })
+                  val u = url("cafeteriaUrl", "staff-food")
+                  log.append("cafeteriaUrl: ").append(u).append('\n')
+                  web.loadUrl(u)
+                  waitCafeteria()
               }
 
               private fun waitCafeteria() {
                   val wd = q(Days.weekday(LocalDate.parse(target)))
                   val expr = """
           if(!document.body)return null;
-          var t=document.body.textContent;
-          if(/password/i.test(t)&&/login|sign in/i.test(t))return {ok:true,err:'login'};
           var cards=deep(new RegExp('\\b'+$wd+'\\b','i'),true);
           cards=cards.filter(function(e){var x=txt(e);return x.length>16||/rice|polao|khichuri|curry|dal|bhuna|chicken|fish|beef|egg/i.test(x);});
-          if(cards.length)return {ok:true,n:cards.length,s:cards.slice(0,4).map(function(e){return txt(e).substring(0,60);})};
-          var c=deep(new RegExp(${s("cafeteriaRe")},'i'),true);
-          if(c.length){clickEl(c[0]);return null;}
-          var acc=deep(/^account$/i,true);
-          if(acc.length){clickEl(acc[0]);return null;}
+          if(cards.length)return {ok:true,n:cards.length};
           return null;
           """
-                  waitFor("cafeteria", 22000, expr, { r ->
-                      if (r.contains("\"err\":\"login\"")) {
-                          Notify.status(this, "Login lagbe", "Session expire.")
-                          Db(this).put(target, meal, "", "FAILED", "login expired"); done()
-                      } else pickItem()
-                  }, { fail("Cafeteria page ba " + Days.weekday(LocalDate.parse(target)) + " item paoya jayni", false) })
+                  waitFor("cafeteria", 22000, expr, { pickItem() },
+                      { fail("Cafeteria page ba " + Days.weekday(LocalDate.parse(target)) + " item paoya jayni", false) })
               }
 
               private fun pickItem() {
@@ -832,10 +811,14 @@ jobs:
           if(!cards.length)return null;
           var pick=cards;
           if($pref){var f=cards.filter(function(e){return new RegExp($pref,'i').test(txt(e));});if(f.length)pick=f;}
-          if(pick.length>1)return {ok:true,err:'multi',n:pick.length,s:pick.slice(0,4).map(function(e){return txt(e).substring(0,60);})};
+          if(pick.length>1)return {ok:true,err:'multi',n:pick.length};
           var e=pick[0];var name=txt(e).substring(0,90);
-          clickEl(e);
-          return {ok:true,name:name};
+          var row=e;
+          for(var up=0;up<6&&row;up++){ if(row.querySelector&&row.querySelector('.add_btn'))break; row=row.parentElement; }
+          var added=false;
+          if(row){var p=row.querySelector('.add_btn');if(p){p.click();added=true;}}
+          if(!added){clickEl(e);}
+          return {ok:true,name:name,added:added};
           """
                   waitFor("pick", 12000, expr, { r ->
                       if (r.contains("\"err\":\"multi\"")) {
@@ -843,49 +826,33 @@ jobs:
                           Db(this).put(target, "", "", "FAILED", "multiple items"); done(); return@waitFor
                       }
                       try { meal = org.json.JSONObject(r).optString("name") } catch (e: Exception) { }
-                      waitAdd()
+                      waitAdded()
                   }, { fail("Item select kora jayni", false) })
               }
 
-              private fun waitAdd() {
+              private fun waitAdded() {
                   val expr = """
-          var b=deep(new RegExp(${s("addRe")},'i'),true);
-          if(b.length){clickEl(b[0]);return {ok:true};}
-          var t=document.body?document.body.textContent:'';
-          if(/cart\s*\(\s*[1-9]|added to cart|view cart/i.test(t))return {ok:true,already:true};
+          var c=document.querySelector('#cart_floating_counter');
+          if(c){var t=(c.innerText||'');if(/[1-9]/.test(t))return {ok:true,t:t.replace(/\s+/g,' ').substring(0,40)};}
           return null;
           """
-                  waitFor("add", 12000, expr, { goCart() }, { goCart() })
+                  waitFor("added", 12000, expr, { goCheckout() }, { fail("Cart e item add hoyni", false) })
               }
 
-              private fun goCart() {
-                  h.postDelayed({
-                      web.loadUrl(cfg.optString("home") + "cart")
-                      val expr = """
-          if(!document.body)return null;
-          var t=document.body.textContent;
-          if(/your cart is empty|cart is empty|no items/i.test(t))return {ok:true,err:'empty'};
-          if(/subtotal|total/i.test(t)&&deep(new RegExp(${s("continueRe")},'i'),true).length)return {ok:true};
-          return null;
-          """
-                      waitFor("cart", 16000, expr, { r ->
-                          if (r.contains("\"err\":\"empty\"")) { fail("Cart khali - add hoyni", false); return@waitFor }
-                          clickContinue()
-                      }, { fail("Cart page load hoyni", false) })
-                  }, 900)
-              }
-
-              private fun clickContinue() {
-                  val expr = "var b=deep(new RegExp(" + s("continueRe") + ",'i'),true);if(b.length){clickEl(b[0]);return {ok:true};}return null;"
-                  waitFor("continue", 12000, expr, { waitCheckout() }, { fail("Continue to Payment button paoya jayni", false) })
+              private fun goCheckout() {
+                  val u = url("checkoutUrl", "checkout/delivery_info")
+                  log.append("checkoutUrl: ").append(u).append('\n')
+                  web.loadUrl(u)
+                  waitCheckout()
               }
 
               private fun waitCheckout() {
                   val expr = """
           if(!document.body)return null;
-          var t=document.body.textContent;
-          if(!/delivery date|payment option|complete order/i.test(t))return null;
-          return {ok:true};
+          var d=document.querySelector('#delivery_date');
+          var b=deep(/complete order/i,true).length>0;
+          if(d&&b)return {ok:true};
+          return null;
           """
                   waitFor("checkout", 16000, expr, { fillCheckout() }, { fail("Checkout page paoya jayni", false) })
               }
@@ -894,16 +861,13 @@ jobs:
                   val dmy = q(Days.dmy(LocalDate.parse(target)))
                   val expr = """
           var out={};
-          var ins=all('input').filter(function(i){var p=(i.placeholder||'')+' '+(i.name||'')+' '+(i.id||'');return /date|e\.g/i.test(p)&&i.type!=='hidden';});
-          if(ins.length){var i=ins[0];var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;set.call(i,$dmy);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));out.date=i.value;}
-          var cod=deep(new RegExp(${s("codRe")},'i'),true);
-          if(cod.length){clickEl(cod[0]);out.cod=true;}
-          var cb=all('input[type=checkbox]');
-          for(var k=0;k<cb.length;k++){if(!cb[k].checked){cb[k].checked=true;cb[k].dispatchEvent(new Event('change',{bubbles:true}));cb[k].dispatchEvent(new Event('click',{bubbles:true}));}}
-          var agree=deep(new RegExp(${s("agreeRe")},'i'),true);
-          if(agree.length){clickEl(agree[0]);}
-          out.terms=all('input[type=checkbox]').some(function(c){return c.checked;});
-          out.complete=deep(new RegExp(${s("completeRe")},'i'),true).length>0;
+          var i=document.querySelector('#delivery_date');
+          if(i){var set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;set.call(i,$dmy);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));out.date=i.value;}
+          var r=document.querySelector('input[name=payment_option][value=cash_on_delivery]');
+          if(r){if(!r.checked){r.checked=true;}r.click();out.cod=r.checked;}
+          var a=document.querySelector('#agree_checkbox');
+          if(a){if(!a.checked){a.checked=true;a.dispatchEvent(new Event('change',{bubbles:true}));a.click();}out.terms=a.checked;}
+          out.complete=deep(/complete order/i,true).length>0;
           return out;
           """
                   js(expr) { r ->
@@ -927,7 +891,7 @@ jobs:
                       }
                       submitted = true
                       Db(this).put(target, meal, "", "SUBMITTED", "complete order clicked")
-                      js("var b=deep(new RegExp(" + s("completeRe") + ",'i'),true);if(b.length){clickEl(b[0]);return {ok:true};}return null;") {
+                      js("var b=deep(/complete order/i,true);if(b.length){clickEl(b[0]);return {ok:true};}return null;") {
                           waitConfirm()
                       }
                   }
@@ -936,9 +900,9 @@ jobs:
               private fun waitConfirm() {
                   val expr = """
           if(!document.body)return null;
-          var t=document.body.textContent;
-          if(!new RegExp(${s("confirmRe")},'i').test(t))return null;
-          var m=t.match(new RegExp(${s("refRe")},'i'));
+          var t=document.body.innerText;
+          if(!new RegExp(${q("thank you|order placed|order confirmed|order received|successfully|order number|order id")},'i').test(t))return null;
+          var m=t.match(new RegExp(${q("order\\s*(?:id|no|number|reference|#)\\s*[:#]?\\s*([A-Za-z0-9-]{3,})")},'i'));
           return {ok:true,ref:m?m[1]:''};
           """
                   waitFor("confirm", 45000, expr, { r ->
@@ -951,32 +915,30 @@ jobs:
               }
 
               private fun verifyHistoryFirst() {
-                  web.loadUrl(cfg.optString("home"))
-                  waitFor("histReady", 18000, "if(document.body&&document.body.textContent.length>100)return {ok:true};return null;", {
-                      js("var c=deep(new RegExp(" + s("historyRe") + ",'i'),true);if(c.length){clickEl(c[0]);return {ok:true};}var a=all('a[href]').filter(function(x){return /history/i.test(x.href)&&x.href.indexOf('http')===0;});if(a.length){location.href=a[0].href;return {ok:true};}return null;") { r ->
-                          if (r == null) { unknown("History page paoya jayni"); return@js }
-                          val rt = q(reTarget())
-                          val expr = """
+                  val u = url("historyUrl", "purchase_history")
+                  web.loadUrl(u)
+                  waitFor("histReady", 18000, "if(document.body&&document.body.innerText.length>100)return {ok:true};return null;", {
+                      val rt = q(reTarget())
+                      val expr = """
           if(!document.body)return null;
-          var t=document.body.textContent;
+          var t=document.body.innerText;
           if(!/history|order/i.test(t))return null;
-          var m=t.match(new RegExp(${s("refRe")},'i'));
+          var m=t.match(new RegExp(${q("order\\s*(?:id|no|number|reference|#)\\s*[:#]?\\s*([A-Za-z0-9-]{3,})")},'i'));
           if(new RegExp($rt,'i').test(t))return {ok:true,found:true,ref:m?m[1]:''};
           return {ok:true,found:false};
           """
-                          waitFor("history", 18000, expr, { hr ->
-                              if (hr.contains("\"found\":true")) {
-                                  var ref = ""
-                                  try { ref = org.json.JSONObject(hr).optString("ref") } catch (e: Exception) { }
-                                  Db(this).put(target, meal, ref, "SUCCESS", "verified via history")
-                                  Notify.status(this, "Order ache", target + " er order Purchase History te paoya geche. Duplicate hobe na.")
-                                  saveReport("VERIFIED " + target + "\n\n" + log.toString()); done()
-                              } else {
-                                  if (submitted) unknown("Submit er por confirm/history te paoya jayni")
-                                  else { Db(this).put(target, meal, "", "FAILED", "not found in history"); startFlow() }
-                              }
-                          }, { unknown("History load hoyni") })
-                      }
+                      waitFor("history", 18000, expr, { hr ->
+                          if (hr.contains("\"found\":true")) {
+                              var ref = ""
+                              try { ref = org.json.JSONObject(hr).optString("ref") } catch (e: Exception) { }
+                              Db(this).put(target, meal, ref, "SUCCESS", "verified via history")
+                              Notify.status(this, "Order ache", target + " er order Purchase History te paoya geche. Duplicate hobe na.")
+                              saveReport("VERIFIED " + target + "\n\n" + log.toString()); done()
+                          } else {
+                              if (submitted) unknown("Submit er por confirm/history te paoya jayni")
+                              else { Db(this).put(target, meal, "", "FAILED", "not found in history"); fail("Order confirm kora jayni - history te nei", false) }
+                          }
+                      }, { unknown("History load hoyni") })
                   }, { unknown("Site load hoyni (history check)") })
               }
 
