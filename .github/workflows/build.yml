@@ -40,8 +40,8 @@ jobs:
                   applicationId = "com.evrydy.lunch"
                   minSdk = 26
                   targetSdk = 30
-                  versionCode = 7
-                  versionName = "7.0"
+                  versionCode = 8
+                  versionName = "8.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -113,7 +113,7 @@ jobs:
               private fun sp(c: Context) = c.getSharedPreferences("evrydy", Context.MODE_PRIVATE)
               fun enabled(c: Context) = sp(c).getBoolean("enabled", true)
               fun setEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean("enabled", v).apply()
-              fun dryRun(c: Context) = sp(c).getBoolean("dry", true)
+              fun dryRun(c: Context) = sp(c).getBoolean("dry", false)
               fun setDryRun(c: Context, v: Boolean) = sp(c).edit().putBoolean("dry", v).apply()
               fun hour(c: Context) = sp(c).getInt("hour", 9)
               fun minute(c: Context) = sp(c).getInt("minute", 30)
@@ -156,7 +156,7 @@ jobs:
            "cafeteriaUrl":"",
            "checkoutUrl":"",
            "historyUrl":"",
-           "confirmRe":"thank you|order placed|order confirmed|order received|successfully|order number|order id",
+           "confirmRe":"thank you|has been placed|placed successfully|successfully placed|order placed|order confirmed|order received|order successful|congratulation|order number|order id|invoice",
            "refRe":"order\\s*(?:id|no|number|reference|#)\\s*[:#]?\\s*([A-Za-z0-9-]{3,})"
           }"""
           }
@@ -391,7 +391,7 @@ jobs:
                   header.setPadding(dp(18), dp(16), dp(18), dp(16)); header.layoutParams = lp()
                   header.addView(tv("Evrydy Lunch Assistant", 21f, 0xFFFFFFFF.toInt(), true))
                   header.addView(tv("Sat-Thu auto lunch, Friday bondho, holidays skip", 12f, 0xFFFFE8D6.toInt()))
-                  tvMode = tv("DRY-RUN", 12f, C_INK, true); tvMode.background = round(0xFFFFFFFF.toInt(), 20)
+                  tvMode = tv("LIVE", 12f, C_INK, true); tvMode.background = round(0xFFFFFFFF.toInt(), 20)
                   tvMode.setPadding(dp(10), dp(4), dp(10), dp(4))
                   tvMode.layoutParams = lp(ViewGroup.LayoutParams.WRAP_CONTENT, mt = 8)
                   header.addView(tvMode); root.addView(header)
@@ -454,7 +454,7 @@ jobs:
                   pair.addView(h1); pair.addView(h2); root.addView(pair)
                   root.addView(ghostBtn("Battery / Autostart Guide") { batteryGuide() })
                   root.addView(ghostBtn("Refresh login status") { probeLogin(true) })
-                  val foot = tv("Dry-run ON thakle kono asol order hobe na. Test pass korar por Settings theke LIVE korun.", 11f, C_MUT)
+                  val foot = tv("Live mode: YES chaple asol order hobe. History verification ar duplicate protection shob shomoy on ache.", 11f, C_MUT)
                   foot.layoutParams = lp(mt = 14); root.addView(foot)
 
                   refresh()
@@ -535,7 +535,7 @@ jobs:
               private fun showSettings() {
                   val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setPadding(dp(20), dp(8), dp(20), dp(8))
                   val sv = ScrollView(this); sv.addView(box)
-                  val dry = Switch(this); dry.text = "Dry-run (order korbe na, shudhu test)"; dry.isChecked = Prefs.dryRun(this); box.addView(dry)
+                  val dry = Switch(this); dry.text = "Dry-run (asol order korbe na, shudhu test)"; dry.isChecked = Prefs.dryRun(this); box.addView(dry)
                   val ml = tv("Meal preference (ekadhik item thakle, e.g. Beef)", 12f, C_MUT); ml.setPadding(0, dp(12), 0, 0); box.addView(ml)
                   val meal = EditText(this); meal.setText(Prefs.mealPref(this)); box.addView(meal)
                   val hl = tv("Holiday list (proti line e YYYY-MM-DD)", 12f, C_MUT); hl.setPadding(0, dp(12), 0, 0); box.addView(hl)
@@ -582,78 +582,35 @@ jobs:
           package com.evrydy.lunch
 
           import android.app.Activity
-          import android.content.ClipData
-          import android.content.ClipboardManager
-          import android.content.ContentValues
-          import android.graphics.Color
           import android.os.Bundle
-          import android.os.Environment
-          import android.provider.MediaStore
           import android.webkit.CookieManager
           import android.webkit.WebResourceRequest
           import android.webkit.WebView
           import android.webkit.WebViewClient
-          import android.widget.Button
-          import android.widget.LinearLayout
           import android.widget.Toast
-          import org.json.JSONTokener
 
           class LoginActivity : Activity() {
               private lateinit var web: WebView
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   window.statusBarColor = 0xFFF4511E.toInt()
-                  val root = LinearLayout(this); root.orientation = LinearLayout.VERTICAL
-                  val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL
-                  bar.setBackgroundColor(0xFFF4511E.toInt()); bar.setPadding(10, 10, 10, 10)
-                  addBtn(bar, "Info Copy", 1f) { copyInfo() }
-                  addBtn(bar, "HTML Save", 1f) { saveHtml() }
-                  addBtn(bar, "Done", 1f) { CookieManager.getInstance().flush(); Prefs.setLogin(this, true); finish() }
                   web = WebView(this)
-                  web.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-                  root.addView(bar); root.addView(web); setContentView(root)
-                  web.settings.javaScriptEnabled = true; web.settings.domStorageEnabled = true
+                  setContentView(web)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.loadsImagesAutomatically = true
                   CookieManager.getInstance().setAcceptCookie(true)
                   CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
-                  WebView.setWebContentsDebuggingEnabled(true)
                   web.webViewClient = object : WebViewClient() {
                       override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?) = false
                       override fun onPageFinished(v: WebView?, url: String?) { CookieManager.getInstance().flush() }
                   }
                   web.loadUrl(Prefs.config(this).optString("home"))
-                  Toast.makeText(this, "Login korun, Remember Me tick din, tarpor Done", Toast.LENGTH_LONG).show()
+                  Toast.makeText(this, "Login korun (Remember Me tick). Ferar jonno back button.", Toast.LENGTH_LONG).show()
               }
-              private fun addBtn(bar: LinearLayout, t: String, w: Float, f: () -> Unit) {
-                  val b = Button(this); b.text = t; b.textSize = 12f; b.setTextColor(Color.WHITE)
-                  b.setBackgroundColor(0x22FFFFFF)
-                  val p = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, w)
-                  p.marginEnd = 6; b.layoutParams = p; b.setOnClickListener { f() }; bar.addView(b)
-              }
-              private fun eval(js: String, cb: (String) -> Unit) {
-                  web.evaluateJavascript(js) { v -> try { cb(JSONTokener(v).nextValue() as String) } catch (e: Exception) { cb("") } }
-              }
-              private fun copyInfo() {
-                  val js = "(function(){var o={url:location.href,title:document.title,elements:[]};var els=document.querySelectorAll('a,button,input,select,textarea,[onclick],[role=button]');for(var i=0;i<els.length&&i<400;i++){var e=els[i];o.elements.push({tag:e.tagName,text:(e.innerText||e.value||'').trim().substring(0,80),id:e.id||'',cls:(e.className||'').toString().substring(0,100),href:e.getAttribute('href')||'',type:e.getAttribute('type')||'',name:e.getAttribute('name')||'',ph:e.getAttribute('placeholder')||''});}return JSON.stringify(o);})()"
-                  eval(js) { s ->
-                      if (s.isEmpty()) { Toast.makeText(this, "Page load hoyni", Toast.LENGTH_SHORT).show(); return@eval }
-                      val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                      cm.setPrimaryClip(ClipData.newPlainText("evrydy", s))
-                      Toast.makeText(this, "Copy hoyeche - chat e paste korun", Toast.LENGTH_LONG).show()
-                  }
-              }
-              private fun saveHtml() {
-                  eval("(function(){return document.documentElement.outerHTML;})()") { s ->
-                      if (s.isEmpty()) return@eval
-                      try {
-                          val cv = ContentValues()
-                          cv.put(MediaStore.Downloads.DISPLAY_NAME, "evrydy_page_${System.currentTimeMillis()}.html")
-                          cv.put(MediaStore.Downloads.MIME_TYPE, "text/html")
-                          cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                          val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                          if (uri != null) contentResolver.openOutputStream(uri)?.use { it.write(s.toByteArray()) }
-                          Toast.makeText(this, "Downloads e HTML save", Toast.LENGTH_LONG).show()
-                      } catch (e: Exception) { Toast.makeText(this, "Save fail: " + e.message, Toast.LENGTH_LONG).show() }
-                  }
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  if (web.canGoBack()) web.goBack() else super.onBackPressed()
               }
               override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
               override fun onDestroy() { web.destroy(); super.onDestroy() }
@@ -878,7 +835,7 @@ jobs:
                       val termsOk = r != null && r.contains("\"terms\":true")
                       val completeOk = r != null && r.contains("\"complete\":true")
                       if (Prefs.dryRun(this)) {
-                          val rep = "DRY-RUN report (" + target + ")\nmeal: " + meal + "\nDate set: " + dateOk + "\nCOD: " + codOk + "\nTerms: " + termsOk + "\nComplete button: " + completeOk + "\n\nShob true hole Settings theke Dry-run OFF kore LIVE korun.\n\n" + log.toString()
+                          val rep = "DRY-RUN report (" + target + ")\nmeal: " + meal + "\nDate set: " + dateOk + "\nCOD: " + codOk + "\nTerms: " + termsOk + "\nComplete button: " + completeOk + "\n\n" + log.toString()
                           saveReport(rep)
                           Notify.status(this, "Dry-run sesh", "Date:" + dateOk + " COD:" + codOk + " Terms:" + termsOk + " Button:" + completeOk + " - report Downloads e.")
                           Db(this).put(target, meal, "", "FAILED", "dry-run: date=" + dateOk + " cod=" + codOk + " terms=" + termsOk + " btn=" + completeOk)
@@ -898,12 +855,17 @@ jobs:
               }
 
               private fun waitConfirm() {
+                  val confRe = q(cfg.optString("confirmRe"))
+                  val refRe = q(cfg.optString("refRe"))
                   val expr = """
           if(!document.body)return null;
           var t=document.body.innerText;
-          if(!new RegExp(${q("thank you|order placed|order confirmed|order received|successfully|order number|order id")},'i').test(t))return null;
-          var m=t.match(new RegExp(${q("order\\s*(?:id|no|number|reference|#)\\s*[:#]?\\s*([A-Za-z0-9-]{3,})")},'i'));
-          return {ok:true,ref:m?m[1]:''};
+          var url=location.href;
+          var refm=t.match(new RegExp($refRe,'i'));
+          var okText=new RegExp($confRe,'i').test(t);
+          var onHist=/purchase_history|track-your-order|order-summary|checkout\/complete/i.test(url);
+          if(okText||onHist)return {ok:true,ref:refm?refm[1]:'',url:url.substring(0,60)};
+          return null;
           """
                   waitFor("confirm", 45000, expr, { r ->
                       var ref = ""
@@ -917,22 +879,28 @@ jobs:
               private fun verifyHistoryFirst() {
                   val u = url("historyUrl", "purchase_history")
                   web.loadUrl(u)
-                  waitFor("histReady", 18000, "if(document.body&&document.body.innerText.length>100)return {ok:true};return null;", {
+                  waitFor("histReady", 20000, "if(document.body&&document.body.innerText.length>100)return {ok:true};return null;", {
                       val rt = q(reTarget())
+                      val mealPref = meal.take(25)
+                      val prefEsc = q(Regex.escape(mealPref))
+                      val refRe = q(cfg.optString("refRe"))
                       val expr = """
           if(!document.body)return null;
           var t=document.body.innerText;
-          if(!/history|order/i.test(t))return null;
-          var m=t.match(new RegExp(${q("order\\s*(?:id|no|number|reference|#)\\s*[:#]?\\s*([A-Za-z0-9-]{3,})")},'i'));
-          if(new RegExp($rt,'i').test(t))return {ok:true,found:true,ref:m?m[1]:''};
+          if(t.length<50)return null;
+          var found=new RegExp($rt,'i').test(t);
+          var pref=$prefEsc;
+          if(!found&&pref.length>5){found=new RegExp(pref,'i').test(t);}
+          var m=t.match(new RegExp($refRe,'i'));
+          if(found)return {ok:true,found:true,ref:m?m[1]:''};
           return {ok:true,found:false};
           """
-                      waitFor("history", 18000, expr, { hr ->
+                      waitFor("history", 25000, expr, { hr ->
                           if (hr.contains("\"found\":true")) {
                               var ref = ""
                               try { ref = org.json.JSONObject(hr).optString("ref") } catch (e: Exception) { }
                               Db(this).put(target, meal, ref, "SUCCESS", "verified via history")
-                              Notify.status(this, "Order ache", target + " er order Purchase History te paoya geche. Duplicate hobe na.")
+                              Notify.status(this, "Order successful", target + " er lunch order hoyeche (Purchase History te verify holo). Ref: " + if (ref.isEmpty()) "paoa jayni" else ref)
                               saveReport("VERIFIED " + target + "\n\n" + log.toString()); done()
                           } else {
                               if (submitted) unknown("Submit er por confirm/history te paoya jayni")
