@@ -40,8 +40,8 @@ jobs:
                   applicationId = "com.evrydy.lunch"
                   minSdk = 26
                   targetSdk = 30
-                  versionCode = 8
-                  versionName = "8.0"
+                  versionCode = 10
+                  versionName = "10.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -69,6 +69,7 @@ jobs:
                   </activity>
                   <activity android:name=".LoginActivity" android:exported="false"/>
                   <service android:name=".AutomationService" android:exported="false"/>
+                  <service android:name=".MenuService" android:exported="false"/>
                   <receiver android:name=".ReminderReceiver" android:exported="false"/>
                   <receiver android:name=".BootReceiver" android:exported="true">
                       <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
@@ -214,28 +215,34 @@ jobs:
                   }
                   return l
               }
+              fun resetLast() {
+                  val r = all().firstOrNull() ?: return
+                  put(r.date, r.meal, r.ref, "FAILED", "dry-run reset")
+              }
           }
 
           object Notify {
               const val CH_REM = "rem"; const val CH_ST = "status"; const val CH_FG = "fg"
-              const val ID_REM = 1001; const val ID_FG = 1002
+              const val ID_REM = 1001; const val ID_FG = 1002; const val ID_MENU = 1003
               fun channels(c: Context) {
                   val nm = c.getSystemService(NotificationManager::class.java)
                   nm.createNotificationChannel(NotificationChannel(CH_REM, "Lunch Reminder", NotificationManager.IMPORTANCE_HIGH))
                   nm.createNotificationChannel(NotificationChannel(CH_ST, "Order Status", NotificationManager.IMPORTANCE_DEFAULT))
                   nm.createNotificationChannel(NotificationChannel(CH_FG, "Automation", NotificationManager.IMPORTANCE_LOW))
               }
-              fun reminder(c: Context, target: LocalDate) {
+              fun reminder(c: Context, target: LocalDate, menu: String) {
                   val yes = Intent(c, ReminderReceiver::class.java).setAction("YES").putExtra("date", target.toString())
                   val no = Intent(c, ReminderReceiver::class.java).setAction("NO")
                   val py = PendingIntent.getBroadcast(c, 11, yes, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                   val pn = PendingIntent.getBroadcast(c, 12, no, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                   val tap = PendingIntent.getActivity(c, 13, Intent(c, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                  val base = Days.weekday(target) + " (" + Days.dmy(target) + ") er lunch order korben?"
+                  val withMenu = if (menu.isEmpty()) base else base + "\nMenu: " + menu
                   val n = Notification.Builder(c, CH_REM)
                       .setSmallIcon(R.drawable.ic_app)
                       .setContentTitle("Evrydy Lunch — ${Days.dmy(target)}")
-                      .setContentText("${Days.weekday(target)} (${Days.dmy(target)}) er lunch order korben?")
-                      .setStyle(Notification.BigTextStyle().bigText("${Days.weekday(target)} (${Days.dmy(target)}) er lunch order korben? YES chaple app order process shuru korbe."))
+                      .setContentText(withMenu)
+                      .setStyle(Notification.BigTextStyle().bigText(withMenu + "\n\nYES chaple app nijei order korbe (COD). NO chaple kichhu hobe na."))
                       .setContentIntent(tap).setAutoCancel(true)
                       .addAction(0, "YES", py).addAction(0, "NO", pn).build()
                   c.getSystemService(NotificationManager::class.java).notify(ID_REM, n)
@@ -278,7 +285,7 @@ jobs:
                       if (Prefs.lastNotified(c) == ts) return
                       if (Db(c).get(ts)?.status == "SUCCESS") return
                       Prefs.setLastNotified(c, ts)
-                      Notify.reminder(c, target)
+                      c.startForegroundService(Intent(c, MenuService::class.java).putExtra("date", ts).putExtra("force", false))
                   } else if (i.action == "YES") {
                       Notify.cancelReminder(c)
                       val d = i.getStringExtra("date") ?: return
@@ -295,6 +302,85 @@ jobs:
               }
           }
           EOF_CORE
+          cat > app/src/main/java/com/evrydy/lunch/MenuService.kt <<'EOF_MENU'
+          package com.evrydy.lunch
+
+          import android.app.Service
+          import android.content.Intent
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.webkit.CookieManager
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import org.json.JSONTokener
+          import java.time.LocalDate
+
+          class MenuService : Service() {
+              private lateinit var web: WebView
+              private val h = Handler(Looper.getMainLooper())
+              private var target = ""
+              private var finished = false
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  Notify.channels(this)
+                  startForeground(Notify.ID_MENU, Notify.fg(this, "Lunch menu check cholche..."))
+                  web = WebView(this)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.blockNetworkImage = true
+                  web.settings.loadsImagesAutomatically = false
+                  CookieManager.getInstance().setAcceptCookie(true)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?) = false
+                  }
+              }
+
+              override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+                  target = i?.getStringExtra("date") ?: ""
+                  if (target.isEmpty()) { stopSelf(); return START_NOT_STICKY }
+                  val cafe = Prefs.config(this).optString("cafeteriaUrl")
+                  val u = if (cafe.isEmpty()) Prefs.config(this).optString("home") + "staff-food" else cafe
+                  web.loadUrl(u)
+                  h.postDelayed({ finish("") }, 9000)
+                  poll(0)
+                  return START_NOT_STICKY
+              }
+
+              private fun poll(n: Int) {
+                  if (finished) return
+                  if (n > 16) { finish(""); return }
+                  val wd = org.json.JSONObject.quote(Days.weekday(LocalDate.parse(target)))
+                  val js = "(function(){try{" + JS_LIB + "var cards=deep(new RegExp('\\\\b'+$wd+'\\\\b','i'),true);cards=cards.filter(function(e){var x=txt(e);return x.length>16||/rice|polao|khichuri|curry|dal|bhuna|chicken|fish|beef|egg/i.test(x);});if(cards.length)return {m:txt(cards[0]).substring(0,140)};return null;}catch(e){return null;}})()"
+                  web.evaluateJavascript(js) { v ->
+                      var menu: String? = null
+                      try {
+                          val t = JSONTokener(v).nextValue()
+                          if (t is String && t.isNotEmpty()) menu = org.json.JSONObject(t).optString("m")
+                      } catch (e: Exception) { }
+                      if (!menu.isNullOrEmpty()) finish(menu!!) else h.postDelayed({ poll(n + 1) }, 500)
+                  }
+              }
+
+              private fun finish(menu: String) {
+                  if (finished) return
+                  finished = true
+                  try { Notify.reminder(this, LocalDate.parse(target), menu) } catch (e: Exception) { }
+                  h.postDelayed({ stopForeground(true); stopSelf() }, 500)
+              }
+
+              override fun onDestroy() { h.removeCallbacksAndMessages(null); web.destroy(); super.onDestroy() }
+
+              companion object {
+                  const val JS_LIB = "function all(s){return Array.prototype.slice.call(document.querySelectorAll(s));}function txt(e){return ((e.innerText||e.textContent||e.value||'')+'').replace(/\\s+/g,' ').trim();}function vis(e){try{var r=e.getBoundingClientRect();var st=getComputedStyle(e);return r.width>1&&r.height>1&&st.visibility!=='hidden'&&st.display!=='none';}catch(x){return false;}}function deep(re,vo){var m=all('body *').filter(function(e){var t=txt(e);return t&&re.test(t)&&(!vo||vis(e));});return m.filter(function(e){return !m.some(function(o){return o!==e&&e.contains(o);});});}"
+              }
+          }
+          EOF_MENU
           cat > app/src/main/java/com/evrydy/lunch/MainActivity.kt <<'EOF_MAIN'
           package com.evrydy.lunch
 
@@ -443,8 +529,8 @@ jobs:
                   root.addView(primaryBtn("Evrydy Login / Browse") { startActivity(Intent(this, LoginActivity::class.java)) })
                   root.addView(primaryBtn("Test Reminder (ekhoni)") {
                       val t = Days.targetFor(this, Days.today())
-                      Notify.reminder(this, t)
-                      Toast.makeText(this, "Reminder pathano holo: ${Days.dmy(t)}", Toast.LENGTH_SHORT).show()
+                      startForegroundService(Intent(this, MenuService::class.java).putExtra("date", t.toString()).putExtra("force", true))
+                      Toast.makeText(this, "Menu check cholche... notification ashbe: ${Days.dmy(t)}", Toast.LENGTH_SHORT).show()
                   })
                   val pair = LinearLayout(this); pair.orientation = LinearLayout.HORIZONTAL; pair.layoutParams = lp(mt = 8); pair.weightSum = 2f
                   val h1 = ghostBtn("Order History") { showHistory() }
@@ -529,6 +615,11 @@ jobs:
                   for (r in rows) sb.append(r.date).append("  ").append(r.status).append("\n").append(r.meal).append("\nRef: ").append(if (r.ref.isEmpty()) "-" else r.ref).append("\n").append(r.note).append("\n\n")
                   val msg = if (rows.isEmpty()) "Ekhono kono record nei." else sb.toString()
                   AlertDialog.Builder(this).setTitle("Order History (local)").setMessage(msg)
+                      .setNeutralButton("Last record reset") { _, _ ->
+                          Db(this).resetLast()
+                          Toast.makeText(this, "Last record reset — ekhon abar YES dile notun attempt hobe", Toast.LENGTH_LONG).show()
+                          refresh()
+                      }
                       .setPositiveButton("Thik ache", null).show()
               }
 
@@ -634,6 +725,8 @@ jobs:
           import android.webkit.WebViewClient
           import org.json.JSONTokener
           import java.time.LocalDate
+          import java.time.format.TextStyle
+          import java.util.Locale
 
           class AutomationService : Service() {
               private lateinit var web: WebView
@@ -682,15 +775,21 @@ jobs:
                       val db = Db(this)
                       val ex = db.get(target)
                       h.post {
-                          if (ex != null && ex.status == "SUCCESS") {
-                              Notify.status(this, "Agei order ache", target + " er lunch agei order kora ache (Ref: " + ex.ref + "). Duplicate hobe na.")
-                              done()
-                          } else if (ex != null && (ex.status == "SUBMITTED" || ex.status == "UNKNOWN" || ex.status == "PENDING")) {
-                              log.append("ager attempt: ").append(ex.status).append(" - age history check\n")
-                              verifyHistoryFirst()
-                          } else {
+                          if (ex == null) {
                               db.put(target, "", "", "PENDING", "attempt started")
                               startFlow()
+                          } else if (ex.status == "SUCCESS") {
+                              Notify.status(this, "Agei order ache", target + " er lunch agei order kora ache (Ref: " + ex.ref + "). Duplicate hobe na.")
+                              done()
+                          } else if (ex.note.startsWith("dry-run")) {
+                              db.put(target, "", "", "PENDING", "attempt started")
+                              startFlow()
+                          } else if (ex.status == "FAILED" && !ex.note.contains("history") && !ex.note.contains("submit")) {
+                              db.put(target, "", "", "PENDING", "attempt started")
+                              startFlow()
+                          } else {
+                              log.append("locked attempt: ").append(ex.status).append(" / ").append(ex.note).append("\n")
+                              verifyHistoryFirst()
                           }
                       }
                   }.start()
@@ -721,7 +820,10 @@ jobs:
               }
               private fun reTarget(): String {
                   val d = LocalDate.parse(target)
-                  return "(?:" + Days.dmy(d) + "|" + target + "|" + d.dayOfMonth + "\\s*[-/ ]\\s*" + d.monthValue + ")"
+                  val mon = d.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
+                  val monFull = d.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+                  val wdShort = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)
+                  return "(?:" + Days.dmy(d) + "|" + target + "|" + d.dayOfMonth + "\\s*[-/]\\s*" + d.monthValue + "\\s*[-/]\\s*\\d{2,4}|" + d.dayOfMonth + "\\s+" + mon + "|" + mon + "\\s+" + d.dayOfMonth + "|" + d.dayOfMonth + "\\s+" + monFull + "|" + monFull + "\\s+" + d.dayOfMonth + "|\\b" + wdShort + "\\b)"
               }
 
               private fun startFlow() {
@@ -903,8 +1005,13 @@ jobs:
                               Notify.status(this, "Order successful", target + " er lunch order hoyeche (Purchase History te verify holo). Ref: " + if (ref.isEmpty()) "paoa jayni" else ref)
                               saveReport("VERIFIED " + target + "\n\n" + log.toString()); done()
                           } else {
-                              if (submitted) unknown("Submit er por confirm/history te paoya jayni")
-                              else { Db(this).put(target, meal, "", "FAILED", "not found in history"); fail("Order confirm kora jayni - history te nei", false) }
+                              if (submitted) {
+                                  unknown("Submit er por confirm/history te paoya jayni")
+                              } else {
+                                  Db(this).put(target, meal, "", "UNKNOWN", "history te paoya jayni - manual check")
+                                  Notify.status(this, "Manual check dorkar", target + " er jonno age attempt hoyechilo, kintu Purchase History te order dekha jacche na. Duplicate er bhoye notun order kora hoyni. Site e nije dekhun; order na thakle app er Order History > 'Last record reset' kore abar YES din.")
+                                  saveReport("MANUAL " + target + "\n\n" + log.toString()); done()
+                              }
                           }
                       }, { unknown("History load hoyni") })
                   }, { unknown("Site load hoyni (history check)") })
